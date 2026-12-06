@@ -7,24 +7,36 @@ import "hk.pklith.pkl" as generated
 
 // Every hook's steps: the generated ones, shaped so `cargo run` never races.
 local fast = (generated.steps) {
-  // dev V10, B2, B3 (lablith and actlith B9): cargo replaces
-  // target/debug/chertmem-dev's hard link on EVERY `cargo run`, even when
-  // nothing is rebuilt, so two such steps at once race: one execs a path
-  // the other just unlinked. Each runs alone (`exclusive`) and builds what
-  // it needs while nothing else runs.
-  ["name-guard"] { exclusive = true }
-  ["no-core-worktree"] { exclusive = true }
-  ["lock-graph"] { exclusive = true }
-  ["rust-mirror"] { exclusive = true }
-  ["perf-doc"] { exclusive = true }
-  ["package-list"] { exclusive = true }
-  // dev T11: `notices` runs cargo tree and metadata --offline after its
-  // own `cargo fetch --locked`; it waits for clippy, whose build fills
-  // most of the registry first (as rekall orders its notices step).
-  ["notices"] {
-    exclusive = true
+  // dev V15, B6 (lablith nix:T7, actlith B9): every step that runs
+  // `cargo run` waits for this build. Started together on a binary a pin
+  // refresh staled, one cargo re-links target/debug/chertmem-dev while
+  // another is starting it, and the starter dies "could not execute
+  // process ... (never executed)": name-guard refused a flake.lock update
+  // without a finding (#17). Built once first, every later `cargo run`
+  // finds it fresh and links nothing. No glob: a stale binary can follow
+  // from any work the check runs on, including a dev-shell pin bump that
+  // touches only flake.lock.
+  ["build"] {
+    check = "cargo build -q --workspace --bins"
     depends = List("clippy")
   }
+  // dev V10, B2, B3 (lablith and actlith B9): cargo replaces
+  // target/debug/chertmem-dev's hard link whenever it rebuilds, so a step
+  // must never start while another's cargo may relink it. Each waits for
+  // the one fresh `build` (V15), so its own `cargo run` is a no-op that
+  // links nothing; the push suite's cargo steps stay `exclusive` in a
+  // later group (V10's remainder).
+  ["name-guard"] { depends = List("build") }
+  ["no-core-worktree"] { depends = List("build") }
+  ["lock-graph"] { depends = List("build") }
+  ["rust-mirror"] { depends = List("build") }
+  ["perf-doc"] { depends = List("build") }
+  ["package-list"] { depends = List("build") }
+  // dev T11: `notices` runs cargo tree and metadata --offline after its
+  // own `cargo fetch --locked`; it waits for the build, whose clippy
+  // dependency fills most of the registry first (as rekall orders its
+  // notices step).
+  ["notices"] { depends = List("build") }
 }
 
 local all = (fast) {
